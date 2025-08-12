@@ -15,6 +15,7 @@ from ui import FileDropboxUI
 from file_processing import FileProcessor
 from file_watching import FileWatcher
 import config # Import the new config file
+from config_manager import load_settings, save_settings # Import config functions
 
 class FileDropbox:
     def __init__(self, master):
@@ -42,6 +43,7 @@ class FileDropbox:
         self.ui = None
 
         self.setup_components()
+        self.load_and_apply_settings() # Load saved settings
         self.update_status_bar() # Set initial status bar text
 
         self.master.protocol("WM_DELETE_WINDOW", self.on_closing)
@@ -54,7 +56,8 @@ class FileDropbox:
             reset_all_callback=self.reset_all,
             process_hidden_var=self.process_hidden_var,
             copy_selected_callback=self.copy_selected_files_to_clipboard,
-            on_selection_change_callback=self.update_status_bar # Add new callback
+            on_selection_change_callback=self.update_status_bar, # Add new callback
+            save_settings_callback=self.save_current_settings # Add save callback
         )
         # Pass the new dictionary and the hidden files setting callback to the file processor
         self.file_processor = FileProcessor(
@@ -65,6 +68,35 @@ class FileDropbox:
         self.file_watcher = FileWatcher(self.event_handler, self.update_queue, self.original_paths, self.process_file)
 
         self.file_watcher.check_queue(self.master)
+
+    def load_and_apply_settings(self):
+        """Loads settings from file and applies them to the UI controls."""
+        settings = load_settings()
+        if not settings:
+            return  # Keep defaults if no settings were loaded
+
+        # Apply extension settings
+        if 'extensions' in settings and isinstance(settings['extensions'], str):
+            self.ui.ext_entry.delete(0, tk.END)
+            self.ui.ext_entry.insert(0, settings['extensions'])
+        
+        # Apply exclude settings
+        if 'exclude_patterns' in settings and isinstance(settings['exclude_patterns'], str):
+            self.ui.exclude_entry.delete(0, tk.END)
+            self.ui.exclude_entry.insert(0, settings['exclude_patterns'])
+
+        # Apply 'process hidden' setting
+        if 'process_hidden' in settings and isinstance(settings['process_hidden'], bool):
+            self.process_hidden_var.set(settings['process_hidden'])
+
+    def save_current_settings(self):
+        """Gathers current settings from UI and saves them to a file."""
+        settings_to_save = {
+            'extensions': self.ui.ext_entry.get(),
+            'exclude_patterns': self.ui.exclude_entry.get(),
+            'process_hidden': self.process_hidden_var.get()
+        }
+        save_settings(settings_to_save)
 
     def get_allowed_extensions(self):
         """Gets and parses the allowed extensions from the UI."""
@@ -92,12 +124,14 @@ class FileDropbox:
 
         paths = self.master.tk.splitlist(event.data)
         for path in paths:
-            # process_path now returns a list of (original, converted) tuples
+            # process_path now returns a list of (original, converted, token_count) tuples
             processed_files = self.file_processor.process_path(path)
-            for original_path, converted_path in processed_files:
+            # --- MODIFIED: Unpack new tuple format ---
+            for original_path, converted_path, _ in processed_files:
                 # Add to original_paths so the watcher knows to act on it
                 self.original_paths[original_path] = converted_path
                 self.file_watcher.watch_path(original_path)
+            # --- END MODIFIED ---
         self.update_status_bar() # Update count after adding new files
 
 
@@ -119,13 +153,15 @@ class FileDropbox:
         existing_converted_path = self.original_paths[original_path]
         final_filename = os.path.basename(existing_converted_path)
 
-        # Re-convert the file, overwriting the old temp file.
-        converted_path = self.file_processor.convert_file_to_txt(original_path, final_filename)
+        # Re-convert the file, overwriting the old temp file and getting new token count.
+        # --- MODIFIED: Handle token count on re-processing ---
+        converted_path, token_count = self.file_processor.convert_file_to_txt(original_path, final_filename)
 
         if converted_path:
             # Update the tree view. This will find the existing item and update it.
-            self.file_processor.add_file_to_tree(converted_path, original_path)
-    
+            self.file_processor.add_file_to_tree(converted_path, original_path, token_count)
+        # --- END MODIFIED ---
+
     def copy_selected_files_to_clipboard(self):
         """Finds all 'checked' files in the tree and copies them to the system clipboard."""
         selected_file_paths = []
@@ -173,28 +209,41 @@ class FileDropbox:
                 pass
 
     def update_status_bar(self):
-        """Counts the number of currently checked files and updates the status bar."""
+        """Counts the number of currently checked files and their total tokens, then updates the status bar."""
         if not hasattr(self.ui, 'tree'): # UI might not be fully initialized
             return
 
         selected_file_count = 0
+        total_tokens = 0
         
         def find_checked_items(parent_item=''):
-            nonlocal selected_file_count
+            nonlocal selected_file_count, total_tokens
             for item_id in self.ui.tree.get_children(parent_item):
                 tags = self.ui.tree.item(item_id, 'tags')
                 # Count files that are explicitly checked
                 if 'checked' in tags and 'file' in tags:
-                     selected_file_count += 1
+                    selected_file_count += 1
+                    try:
+                        # --- MODIFIED: Get token count from the new column ---
+                        values = self.ui.tree.item(item_id, 'values')
+                        if values and len(values) > 1:
+                            token_count_str = values[1] # 'tokens' is the second value
+                            total_tokens += int(token_count_str)
+                        # --- END MODIFIED ---
+                    except (ValueError, IndexError):
+                        pass # Ignore if token count is not a valid number
                 # Recurse into folders to find nested checked files
                 if 'folder' in tags:
                     find_checked_items(item_id)
 
         find_checked_items()
         
-        status_text = f"{selected_file_count} file(s) selected"
+        # --- MODIFIED: Update status bar text to include token count ---
+        status_text = f"{selected_file_count} file(s) selected  |  Total Tokens: {total_tokens:,}"
         if hasattr(self.ui, 'status_bar'):
              self.ui.status_bar.config(text=status_text)
+        # --- END MODIFIED ---
+
 
     def show_in_folder(self):
         selected_items = self.ui.tree.selection()

@@ -4,7 +4,7 @@ from tkinterdnd2 import DND_FILES
 import config # Import the new config file
 
 class FileDropboxUI:
-    def __init__(self, master, on_drop_callback, show_in_folder_callback, reset_all_callback, process_hidden_var, copy_selected_callback, on_selection_change_callback):
+    def __init__(self, master, on_drop_callback, show_in_folder_callback, reset_all_callback, process_hidden_var, copy_selected_callback, on_selection_change_callback, save_settings_callback):
         self.master = master
         self.on_drop_callback = on_drop_callback
         self.show_in_folder_callback = show_in_folder_callback
@@ -12,6 +12,7 @@ class FileDropboxUI:
         self.process_hidden_var = process_hidden_var
         self.copy_selected_callback = copy_selected_callback
         self.on_selection_change_callback = on_selection_change_callback
+        self.save_settings_callback = save_settings_callback
 
         self.setup_ui()
 
@@ -55,13 +56,17 @@ class FileDropboxUI:
         tree_frame = tk.Frame(self.master)
         tree_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        self.tree = ttk.Treeview(tree_frame, columns=('size', 'modified'), show='tree headings')
+        # --- MODIFIED: Add 'tokens' column ---
+        self.tree = ttk.Treeview(tree_frame, columns=('size', 'tokens', 'modified'), show='tree headings')
         self.tree.heading('#0', text='File/Folder', anchor='w')
         self.tree.heading('size', text='Size')
+        self.tree.heading('tokens', text='Tokens') # New column heading
         self.tree.heading('modified', text='Modified')
         self.tree.column('#0', width=300, minwidth=200)
         self.tree.column('size', width=80, minwidth=60)
+        self.tree.column('tokens', width=80, minwidth=60, anchor='center') # New column properties
         self.tree.column('modified', width=150, minwidth=100)
+        # --- END MODIFIED ---
 
         v_scrollbar = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=v_scrollbar.set)
@@ -93,6 +98,9 @@ class FileDropboxUI:
         
         self.copy_button = tk.Button(button_frame, text="Copy Selected Files", command=self.copy_selected_callback)
         self.copy_button.pack(side=tk.LEFT, padx=5)
+
+        self.save_button = tk.Button(button_frame, text="Save Settings", command=self.save_settings_callback)
+        self.save_button.pack(side=tk.LEFT, padx=5)
 
         self.reset_button = tk.Button(button_frame, text="Reset All", command=self.reset_all_callback, bg="#ff6b6b", fg="white")
         self.reset_button.pack(side=tk.LEFT, padx=5)

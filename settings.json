@@ -1,0 +1,5 @@
+{
+    "extensions": ".ts, .json, .txt, .py",
+    "exclude_patterns": ".git/, .vscode/, *.bak, temp*, *.spec.ts, venv/",
+    "process_hidden": true
+}

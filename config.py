@@ -2,7 +2,7 @@
 
 # --- Application Settings ---
 APP_TITLE = "Live File/Folder to TXT Converter"
-APP_GEOMETRY = "600x620"
+APP_GEOMETRY = "800x500"
 APP_MIN_SIZE = (500, 520)
 
 # --- File Processing ---

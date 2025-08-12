@@ -6,6 +6,7 @@ import fnmatch
 from collections import defaultdict
 from tkinter import messagebox
 import config # Import the new config file
+import tiktoken # Import tiktoken for token counting
 
 class GitignoreHandler:
     """
@@ -70,6 +71,14 @@ class FileProcessor:
         # Callback to check if we should process hidden files
         self.get_process_hidden = get_process_hidden_callback
         self.get_exclude_patterns = get_exclude_patterns_callback
+        # --- NEW: Initialize tokenizer ---
+        try:
+            self.tokenizer = tiktoken.get_encoding("cl100k_base")
+        except Exception as e:
+            messagebox.showerror("Tokenizer Error", f"Could not load tokenizer: {e}\nToken count will not be available.")
+            self.tokenizer = None
+        # --- END NEW ---
+
 
     def _is_hidden(self, filepath):
         """
@@ -121,7 +130,7 @@ class FileProcessor:
     def process_path(self, path):
         """
         Processes a dropped path (file or folder).
-        Returns a list of (original_path, converted_path) tuples for all processed files.
+        Returns a list of (original_path, converted_path, token_count) tuples for all processed files.
         """
         try:
             normalized_path = os.path.normpath(path)
@@ -168,7 +177,7 @@ class FileProcessor:
         Recursively processes a folder.
         - Only creates tree items for non-empty folders.
         - Prefixes filenames with their relative path.
-        - Fills the `processed_files_list` with (original, converted) tuples.
+        - Fills the `processed_files_list` with (original, converted, token_count) tuples.
         - Skips paths based on the ignore_handler and hidden file settings.
         Returns the Treeview item ID of the created folder, or None if it was empty.
         """
@@ -216,10 +225,10 @@ class FileProcessor:
             return None # This folder is empty, do not create a tree item for it.
 
         # --- 4. This folder is NOT empty, so create its tree item ---
-        # --- MODIFIED: Use UNCHECKED_CHAR from config for initial state ---
         folder_display_text = f"{config.UNCHECKED_CHAR} {os.path.basename(current_path)}"
+        # --- MODIFIED: Add empty placeholder for token count for folders ---
         this_folder_item = self.tree.insert('', 'end', text=folder_display_text,
-                                            values=('', time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(current_path)))),
+                                            values=('', '', time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(current_path)))),
                                             tags=('folder',))
         # --- END MODIFIED ---
 
@@ -245,7 +254,7 @@ class FileProcessor:
     def process_file(self, original_path, parent='', final_filename=None):
         """
         Processes a single file.
-        Returns a (original_path, converted_path) tuple on success, or None.
+        Returns a (original_path, converted_path, token_count) tuple on success, or None.
         'final_filename' is used to pass the prefixed name for folder processing.
         """
         allowed_extensions = self.get_allowed_extensions()
@@ -253,22 +262,28 @@ class FileProcessor:
             return None
 
         converted_path = None
+        token_count = 0
         if original_path.endswith(allowed_extensions):
             if not final_filename:
                 # Create a default filename if one isn't provided (for single file drops)
                 base_filename, _ = os.path.splitext(os.path.basename(original_path))
                 final_filename = f"{base_filename}.txt"
-            converted_path = self.convert_file_to_txt(original_path, final_filename)
+            # --- MODIFIED: Get path and token count from conversion ---
+            converted_path, token_count = self.convert_file_to_txt(original_path, final_filename)
+            # --- END MODIFIED ---
         else:
             # This handles dropping non-matching file types (copies them as-is)
             converted_path = self.process_generic_file(original_path)
+            token_count = 0 # No token count for non-processed files
 
         if converted_path:
-            self.add_file_to_tree(converted_path, original_path, parent)
-            return (original_path, converted_path)
+            # --- MODIFIED: Pass token count to the tree ---
+            self.add_file_to_tree(converted_path, original_path, token_count, parent)
+            return (original_path, converted_path, token_count)
+            # --- END MODIFIED ---
         return None
 
-    def add_file_to_tree(self, converted_path, original_path, parent=''):
+    def add_file_to_tree(self, converted_path, original_path, token_count, parent=''):
         """
         Adds or updates a file in the tree. If the file already exists (based on original_path),
         it updates it in place. Otherwise, it creates a new item under the specified parent.
@@ -281,16 +296,18 @@ class FileProcessor:
         # Check if the item already exists using our mapping
         existing_item_id = self.original_path_to_item_id.get(original_path)
 
+        # --- MODIFIED: Include token_count in the values tuple ---
+        display_values = (size_str, str(token_count), mod_time)
+
         if existing_item_id and self.tree.exists(existing_item_id):
             # Item exists, update it. We don't change the checkbox state on update.
-            self.tree.item(existing_item_id, values=(size_str, mod_time))
+            self.tree.item(existing_item_id, values=display_values)
             self.tree_items[existing_item_id] = converted_path
         else:
             # Item is new, insert it under the correct parent with a checkbox.
-            # --- MODIFIED: Use UNCHECKED_CHAR from config for initial state ---
             display_text = f"{config.UNCHECKED_CHAR} {filename}"
             item = self.tree.insert(parent, 'end', text=display_text,
-                                   values=(size_str, mod_time),
+                                   values=display_values,
                                    tags=('file',))
             # --- END MODIFIED ---
             self.tree_items[item] = converted_path
@@ -308,17 +325,30 @@ class FileProcessor:
         return f"{size_bytes:.1f} {size_names[i]}"
 
     def convert_file_to_txt(self, original_path, final_filename):
-        """Converts a given file to a .txt file, prepending its original path."""
+        """
+        Converts a given file to a .txt file, prepending its original path.
+        Returns a tuple of (new_path, token_count).
+        """
         new_path = os.path.join(self.temp_dir, final_filename)
+        token_count = 0
         try:
+            # First, read the original content to count tokens
+            file_content = ""
+            with open(original_path, 'r', encoding='utf-8', errors='ignore') as infile:
+                file_content = infile.read()
+            
+            if self.tokenizer:
+                token_count = len(self.tokenizer.encode(file_content))
+
+            # Now, write the new file with the header and original content
             with open(new_path, 'w', encoding='utf-8', errors='ignore') as outfile:
                 outfile.write(f"Original Path: {original_path}\n{'='*80}\n")
-                with open(original_path, 'r', encoding='utf-8', errors='ignore') as infile:
-                    outfile.write(infile.read())
-            return new_path
+                outfile.write(file_content)
+                
+            return new_path, token_count
         except Exception as e:
             messagebox.showerror("Error", f"Could not convert '{os.path.basename(original_path)}':\n{e}")
-            return None
+            return None, 0
 
     def process_generic_file(self, original_path):
         try:
