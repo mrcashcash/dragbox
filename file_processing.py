@@ -14,73 +14,113 @@ class FileProcessor:
         self.original_path_to_item_id = original_path_to_item_id
 
     def process_path(self, path):
+        """
+        Processes a dropped path (file or folder).
+        Returns a list of (original_path, converted_path) tuples for all processed files.
+        """
         try:
             normalized_path = os.path.normpath(path)
+            processed_files = []
             if os.path.isdir(normalized_path):
-                self.process_folder(normalized_path)
+                # Start the recursive processing for a folder
+                root_item = self._recursive_process_folder(normalized_path, root_path=normalized_path, processed_files_list=processed_files)
+                if root_item:
+                    self.tree.item(root_item, open=True)
             elif os.path.isfile(normalized_path):
-                # When a single file is dropped, its parent is the root ('')
-                self.process_file(normalized_path, parent='')
+                # Process a single dropped file
+                result = self.process_file(normalized_path, parent='')
+                if result:
+                    processed_files.append(result)
+
+            return processed_files  # Always return the list
         except Exception as e:
             messagebox.showerror("Error", f"An error occurred while processing '{os.path.basename(path)}': {e}")
+            return [] # Return empty list on error
 
-    def process_folder(self, folder_path):
+    def _recursive_process_folder(self, current_path, root_path, processed_files_list):
         """
-        Processes a folder, preserving its directory structure in the Treeview.
-        """
-        allowed_extensions = self.get_allowed_extensions()
-        if not allowed_extensions:
-            return
-
-        dir_to_item_map = {} # Maps a directory path to its treeview item ID
-
-        # Create the root item for the dropped folder
-        root_item_name = os.path.basename(folder_path)
-        root_item = self.tree.insert('', 'end', text=root_item_name,
-                                     values=('', time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(folder_path)))),
-                                     tags=('folder',))
-        dir_to_item_map[folder_path] = root_item
-
-        # Walk through the directory tree
-        for dirpath, dirnames, filenames in os.walk(folder_path):
-            # Find the parent item for the current directory
-            parent_item = dir_to_item_map.get(os.path.normpath(dirpath))
-
-            # Create tree items for subdirectories
-            for dirname in dirnames:
-                full_path = os.path.normpath(os.path.join(dirpath, dirname))
-                child_item = self.tree.insert(parent_item, 'end', text=dirname,
-                                              values=('', time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(full_path)))),
-                                              tags=('folder',))
-                dir_to_item_map[full_path] = child_item
-
-            # Process and add files within the current directory
-            for filename in filenames:
-                if filename.endswith(allowed_extensions):
-                    original_path = os.path.normpath(os.path.join(dirpath, filename))
-                    # Pass the correct parent item for the file
-                    self.process_file(original_path, parent=parent_item)
-
-        self.tree.item(root_item, open=True)
-
-    def process_file(self, original_path, parent='', watch=True):
-        """
-        Processes a single file. The 'parent' argument determines where it's placed in the tree.
-        This is called by process_folder (with a specific parent) or process_path (with root parent).
+        Recursively processes a folder.
+        - Only creates tree items for non-empty folders.
+        - Prefixes filenames with their relative path.
+        - Fills the `processed_files_list` with (original, converted) tuples.
+        Returns the Treeview item ID of the created folder, or None if it was empty.
         """
         allowed_extensions = self.get_allowed_extensions()
         if not allowed_extensions:
-            return # Should have been checked before, but as a safeguard
+            return None
+
+        # --- 1. Find valid children ---
+        child_files = []
+        child_subdirs = []
+        try:
+            for entry in os.listdir(current_path):
+                full_path = os.path.join(current_path, entry)
+                if os.path.isdir(full_path):
+                    child_subdirs.append(full_path)
+                elif os.path.isfile(full_path) and full_path.endswith(allowed_extensions):
+                    child_files.append(full_path)
+        except OSError:
+            return None # Can't read directory, treat as empty
+
+        # --- 2. Recurse into subdirectories ---
+        child_folder_items = []
+        for subdir_path in child_subdirs:
+            item_id = self._recursive_process_folder(subdir_path, root_path, processed_files_list)
+            if item_id:
+                child_folder_items.append(item_id)
+
+        # --- 3. Check if this folder is empty ---
+        if not child_files and not child_folder_items:
+            return None # This folder is empty, do not create a tree item for it.
+
+        # --- 4. This folder is NOT empty, so create its tree item ---
+        this_folder_item = self.tree.insert('', 'end', text=os.path.basename(current_path),
+                                            values=('', time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(current_path)))),
+                                            tags=('folder',))
+
+        # --- 5. Process this folder's files ---
+        for file_path in child_files:
+            # Requirement #2: Create prefixed filename
+            relative_path = os.path.relpath(file_path, root_path)
+            prefixed_name_base = os.path.splitext(relative_path.replace(os.sep, " - "))[0]
+            final_filename = f"{prefixed_name_base}.txt"
+
+            # Process the file and add its info to the list if successful
+            result = self.process_file(file_path, parent=this_folder_item, final_filename=final_filename)
+            if result:
+                processed_files_list.append(result)
+
+        # --- 6. Move the processed child folders under this new item ---
+        for child_item_id in child_folder_items:
+            self.tree.move(child_item_id, this_folder_item, 'end')
+
+        return this_folder_item
+
+    def process_file(self, original_path, parent='', final_filename=None):
+        """
+        Processes a single file.
+        Returns a (original_path, converted_path) tuple on success, or None.
+        'final_filename' is used to pass the prefixed name for folder processing.
+        """
+        allowed_extensions = self.get_allowed_extensions()
+        if not allowed_extensions:
+            return None
 
         converted_path = None
         if original_path.endswith(allowed_extensions):
-            base_filename, _ = os.path.splitext(os.path.basename(original_path))
-            converted_path = self.convert_file_to_txt(original_path, f"{base_filename}.txt", watch)
+            if not final_filename:
+                # Create a default filename if one isn't provided (for single file drops)
+                base_filename, _ = os.path.splitext(os.path.basename(original_path))
+                final_filename = f"{base_filename}.txt"
+            converted_path = self.convert_file_to_txt(original_path, final_filename)
         else:
-            converted_path = self.process_generic_file(original_path, watch)
+            # This handles dropping non-matching file types (copies them as-is)
+            converted_path = self.process_generic_file(original_path)
 
         if converted_path:
             self.add_file_to_tree(converted_path, original_path, parent)
+            return (original_path, converted_path)
+        return None
 
     def add_file_to_tree(self, converted_path, original_path, parent=''):
         """
@@ -118,7 +158,7 @@ class FileProcessor:
             i += 1
         return f"{size_bytes:.1f} {size_names[i]}"
 
-    def convert_file_to_txt(self, original_path, final_filename, watch=True):
+    def convert_file_to_txt(self, original_path, final_filename):
         """Converts a given file to a .txt file, prepending its original path."""
         new_path = os.path.join(self.temp_dir, final_filename)
         try:
@@ -131,7 +171,7 @@ class FileProcessor:
             messagebox.showerror("Error", f"Could not convert '{os.path.basename(original_path)}':\n{e}")
             return None
 
-    def process_generic_file(self, original_path, watch=True):
+    def process_generic_file(self, original_path):
         try:
             file_basename = os.path.basename(original_path)
             new_path = os.path.join(self.temp_dir, file_basename)

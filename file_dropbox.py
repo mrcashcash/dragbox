@@ -87,33 +87,38 @@ class FileDropbox:
 
         paths = self.master.tk.splitlist(event.data)
         for path in paths:
-            self.file_processor.process_path(path)
+            # process_path now returns a list of (original, converted) tuples
+            processed_files = self.file_processor.process_path(path)
+            for original_path, converted_path in processed_files:
+                # Add to original_paths so the watcher knows to act on it
+                self.original_paths[original_path] = converted_path
+                self.file_watcher.watch_path(original_path)
 
-    def process_file(self, original_path, watch=True):
+
+    def process_file(self, original_path):
         """
-        Processes a single file, either from a drop, a folder scan, or a watcher event.
-        The logic for placing the file in the tree is now handled by add_file_to_tree.
+        Re-processes a single file based on a watcher event.
+        It preserves the prefixed filename by looking up the existing converted path.
         """
         allowed_extensions = self.get_allowed_extensions()
-        if not allowed_extensions and not original_path.endswith('.txt'): # Allow .txt for generic processing
-             return
+        if not original_path.endswith(allowed_extensions):
+            return
 
-        converted_path = None
-        if original_path.endswith(allowed_extensions):
-            converted_path = self.file_processor.convert_file_to_txt(original_path, os.path.splitext(os.path.basename(original_path))[0] + ".txt", watch)
-        else:
-            # This allows dropping other file types to be copied without conversion to txt content
-            converted_path = self.file_processor.process_generic_file(original_path, watch)
+        # This is an update, so the file should already be in original_paths.
+        # We need the existing converted path to know the correct final filename (with prefix).
+        if original_path not in self.original_paths:
+            print(f"Warning: Watched file {original_path} not in known paths. Cannot re-process.")
+            return
+
+        existing_converted_path = self.original_paths[original_path]
+        final_filename = os.path.basename(existing_converted_path)
+
+        # Re-convert the file, overwriting the old temp file.
+        converted_path = self.file_processor.convert_file_to_txt(original_path, final_filename)
 
         if converted_path:
-            # add_file_to_tree will handle both new items and updates automatically
+            # Update the tree view. This will find the existing item and update it.
             self.file_processor.add_file_to_tree(converted_path, original_path)
-            # Add to original_paths so the watcher knows to act on it
-            self.original_paths[original_path] = converted_path
-
-
-        if watch:
-            self.file_watcher.watch_path(original_path)
 
     def show_in_folder(self):
         selected_items = self.ui.tree.selection()

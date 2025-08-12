@@ -23,7 +23,7 @@ class FileDropboxUI:
         ext_label.pack(side=tk.LEFT, padx=(0, 5))
 
         self.ext_entry = tk.Entry(ext_frame)
-        self.ext_entry.insert(0, ".dart") # Default value
+        self.ext_entry.insert(0, ".tf, .json") # Default value
         self.ext_entry.pack(side=tk.LEFT, expand=True, fill=tk.X)
 
 
