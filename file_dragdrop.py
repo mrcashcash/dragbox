@@ -6,6 +6,7 @@ import win32con
 import win32api
 from tkinter import messagebox
 import pyautogui
+import config # Import the new config file
 
 class DragDropHandler:
     def __init__(self, tree, tree_items, master):
@@ -17,11 +18,6 @@ class DragDropHandler:
         self.start_y = None
         self.is_dragging = False
         self.drag_window = None
-        
-        # Bind events
-        self.tree.bind('<ButtonPress-1>', self.on_click)
-        self.tree.bind('<B1-Motion>', self.on_drag_motion)
-        self.tree.bind('<ButtonRelease-1>', self.on_release)
         
     def on_click(self, event):
         item = self.tree.identify_row(event.y)
@@ -178,19 +174,8 @@ class DragDropHandler:
             
     def is_valid_drop_target(self, class_name, window_text):
         """Check if the target window can accept file drops"""
-        # Common drop-accepting window classes
-        valid_classes = [
-            'CabinetWClass',    # Windows Explorer
-            'ExploreWClass',    # Windows Explorer
-            'Notepad',          # Notepad
-            'WordPadClass',     # WordPad
-            '#32770',           # Dialog boxes
-            'Edit',             # Edit controls
-            'Chrome_RenderWidgetHostHWND',
-            'DirectUIHWND',
-        ]
-        
-        return any(cls.lower() in class_name.lower() for cls in valid_classes)
+        # Use the list of valid classes from the config file
+        return any(cls.lower() in class_name.lower() for cls in config.VALID_DROP_TARGET_CLASSES)
         
     def simulate_paste(self, hwnd):
         """Simulate paste operation to target window"""
@@ -198,20 +183,9 @@ class DragDropHandler:
             # Set focus to target window
             win32gui.SetForegroundWindow(hwnd)
             
-            # Send Ctrl+V
-            
-            # win32api.keybd_event(win32con.VK_CONTROL, 0, 0, 0)
-            # win32api.keybd_event(ord('V'), 0, 0, 0)
-            # win32api.keybd_event(ord('V'), 0, win32con.KEYEVENTF_KEYUP, 0)
-            # win32api.keybd_event(win32con.VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
-
-
-            # win32gui.PostMessage(hwnd, win32con.WM_PASTE, 0, 0)
-
             pyautogui.hotkey('ctrl', 'v')
 
             print("Simulated paste operation")
             
         except Exception as e:
             print(f"Failed to simulate paste: {e}")
-

@@ -7,20 +7,22 @@ import time
 from collections import defaultdict
 import queue
 import struct
+import tkinter as tk
 import win32clipboard
 from watchdog.observers import Observer
 from file_watcher import ChangeHandler
 from ui import FileDropboxUI
-from file_dragdrop import DragDropHandler
 from file_processing import FileProcessor
 from file_watching import FileWatcher
+import config # Import the new config file
 
 class FileDropbox:
     def __init__(self, master):
         self.master = master
-        self.master.title("Live File/Folder to TXT Converter")
-        self.master.geometry("600x550") # Increased height for new input field
-        self.master.minsize(500, 450)
+        # Use settings from the config file
+        self.master.title(config.APP_TITLE)
+        self.master.geometry(config.APP_GEOMETRY)
+        self.master.minsize(*config.APP_MIN_SIZE)
 
         self.temp_dir = tempfile.mkdtemp()
         self.file_paths = {}
@@ -28,6 +30,8 @@ class FileDropbox:
         self.tree_items = {}
         # New dictionary to map original file paths to their treeview item ID
         self.original_path_to_item_id = {}
+        # Variable to hold the state of the 'process hidden' checkbox
+        self.process_hidden_var = tk.BooleanVar(value=False)
 
 
         self.update_queue = queue.Queue()
@@ -35,10 +39,10 @@ class FileDropbox:
 
         self.file_processor = None
         self.file_watcher = None
-        self.dragdrop_handler = None
         self.ui = None
 
         self.setup_components()
+        self.update_status_bar() # Set initial status bar text
 
         self.master.protocol("WM_DELETE_WINDOW", self.on_closing)
 
@@ -46,19 +50,19 @@ class FileDropbox:
         self.ui = FileDropboxUI(
             self.master,
             on_drop_callback=self.on_drop,
-            on_click_callback=self.on_click,
-            on_drag_motion_callback=self.on_drag_motion,
-            on_release_callback=self.on_release,
             show_in_folder_callback=self.show_in_folder,
-            reset_all_callback=self.reset_all
+            reset_all_callback=self.reset_all,
+            process_hidden_var=self.process_hidden_var,
+            copy_selected_callback=self.copy_selected_files_to_clipboard,
+            on_selection_change_callback=self.update_status_bar # Add new callback
         )
-        # Pass the new dictionary to the file processor
+        # Pass the new dictionary and the hidden files setting callback to the file processor
         self.file_processor = FileProcessor(
             self.temp_dir, self.ui.tree, self.tree_items,
-            self.get_allowed_extensions, self.original_path_to_item_id
+            self.get_allowed_extensions, self.original_path_to_item_id,
+            self.get_process_hidden_setting, self.get_exclude_patterns
         )
         self.file_watcher = FileWatcher(self.event_handler, self.update_queue, self.original_paths, self.process_file)
-        self.dragdrop_handler = DragDropHandler(self.ui.tree, self.tree_items, self.master)
 
         self.file_watcher.check_queue(self.master)
 
@@ -70,15 +74,16 @@ class FileDropbox:
             return None
         return tuple(f".{ext.strip().lstrip('.')}" for ext in ext_string.split(',') if ext.strip())
 
+    def get_exclude_patterns(self):
+        """Gets and parses the exclusion patterns from the UI."""
+        pattern_string = self.ui.exclude_entry.get()
+        if not pattern_string:
+            return []
+        return [p.strip() for p in pattern_string.split(',') if p.strip()]
 
-    def on_click(self, event):
-        self.dragdrop_handler.on_click(event)
-
-    def on_drag_motion(self, event):
-        self.dragdrop_handler.on_drag_motion(event)
-
-    def on_release(self, event):
-        self.dragdrop_handler.on_release(event)
+    def get_process_hidden_setting(self):
+        """Returns the current state of the 'process hidden' checkbox."""
+        return self.process_hidden_var.get()
 
     def on_drop(self, event):
         allowed_extensions = self.get_allowed_extensions()
@@ -93,6 +98,7 @@ class FileDropbox:
                 # Add to original_paths so the watcher knows to act on it
                 self.original_paths[original_path] = converted_path
                 self.file_watcher.watch_path(original_path)
+        self.update_status_bar() # Update count after adding new files
 
 
     def process_file(self, original_path):
@@ -119,6 +125,76 @@ class FileDropbox:
         if converted_path:
             # Update the tree view. This will find the existing item and update it.
             self.file_processor.add_file_to_tree(converted_path, original_path)
+    
+    def copy_selected_files_to_clipboard(self):
+        """Finds all 'checked' files in the tree and copies them to the system clipboard."""
+        selected_file_paths = []
+        
+        def find_checked_items(parent_item=''):
+            for item_id in self.ui.tree.get_children(parent_item):
+                tags = self.ui.tree.item(item_id, 'tags')
+                # Only add files that are explicitly checked
+                if 'checked' in tags and 'file' in tags:
+                     selected_file_paths.append(self.tree_items[item_id])
+                # Recurse into children regardless of folder state
+                if 'folder' in tags:
+                    find_checked_items(item_id)
+
+        find_checked_items()
+
+        if not selected_file_paths:
+            messagebox.showinfo("No Files Selected", "Please select one or more files using the checkboxes to copy them.")
+            return
+
+        try:
+            # Prepare file list for CF_HDROP format
+            abs_paths = [os.path.abspath(p).replace('/', '\\') for p in selected_file_paths]
+            files_string = '\0'.join(abs_paths) + '\0\0'
+            files_bytes = files_string.encode('utf-16le')
+
+            # Create DROPFILES structure
+            drop_files_size = 20  # Size of DROPFILES struct
+            drop_files_header = struct.pack('iLLLL', drop_files_size, 0, 0, 0, 1) # pFiles, pt, fNC, fWide
+            
+            clipboard_data = drop_files_header + files_bytes
+
+            win32clipboard.OpenClipboard(0)
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardData(win32clipboard.CF_HDROP, clipboard_data)
+            win32clipboard.CloseClipboard()
+            
+            messagebox.showinfo("Success", f"{len(selected_file_paths)} file(s) have been copied to the clipboard.")
+
+        except Exception as e:
+            messagebox.showerror("Clipboard Error", f"Failed to copy files to clipboard: {e}")
+            try:
+                win32clipboard.CloseClipboard()
+            except:
+                pass
+
+    def update_status_bar(self):
+        """Counts the number of currently checked files and updates the status bar."""
+        if not hasattr(self.ui, 'tree'): # UI might not be fully initialized
+            return
+
+        selected_file_count = 0
+        
+        def find_checked_items(parent_item=''):
+            nonlocal selected_file_count
+            for item_id in self.ui.tree.get_children(parent_item):
+                tags = self.ui.tree.item(item_id, 'tags')
+                # Count files that are explicitly checked
+                if 'checked' in tags and 'file' in tags:
+                     selected_file_count += 1
+                # Recurse into folders to find nested checked files
+                if 'folder' in tags:
+                    find_checked_items(item_id)
+
+        find_checked_items()
+        
+        status_text = f"{selected_file_count} file(s) selected"
+        if hasattr(self.ui, 'status_bar'):
+             self.ui.status_bar.config(text=status_text)
 
     def show_in_folder(self):
         selected_items = self.ui.tree.selection()
@@ -168,6 +244,13 @@ class FileDropbox:
             self.tree_items.clear()
             self.original_path_to_item_id.clear() # Clear the new dictionary
             self.file_watcher.watched_dirs.clear()
+            self.process_hidden_var.set(False) # Reset checkbox
+            
+            # Reset entries to default values from config
+            self.ui.exclude_entry.delete(0, tk.END)
+            self.ui.exclude_entry.insert(0, config.DEFAULT_EXCLUDE_PATTERNS)
+            self.ui.ext_entry.delete(0, tk.END)
+            self.ui.ext_entry.insert(0, config.DEFAULT_EXTENSIONS)
 
             if os.path.exists(self.temp_dir):
                 shutil.rmtree(self.temp_dir)
@@ -177,10 +260,14 @@ class FileDropbox:
             # Re-initialize components with the new temp_dir and cleared dictionaries
             self.file_processor = FileProcessor(
                 self.temp_dir, self.ui.tree, self.tree_items,
-                self.get_allowed_extensions, self.original_path_to_item_id
+                self.get_allowed_extensions, self.original_path_to_item_id,
+                self.get_process_hidden_setting,
+                self.get_exclude_patterns
             )
             self.file_watcher = FileWatcher(self.event_handler, self.update_queue, self.original_paths, self.process_file)
             self.file_watcher.check_queue(self.master)
+            
+            self.update_status_bar() # Reset status bar to 0
 
             print("Application reset successfully.")
 

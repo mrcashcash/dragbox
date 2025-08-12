@@ -1,17 +1,122 @@
 import os
 import shutil
 import time
+import stat
+import fnmatch
 from collections import defaultdict
 from tkinter import messagebox
+import config # Import the new config file
+
+class GitignoreHandler:
+    """
+    A simple handler to parse a .gitignore file and check if a path should be ignored.
+    This does not support all advanced .gitignore features like negation, but handles
+    basic file, directory, and wildcard patterns.
+    """
+    def __init__(self, root_path):
+        self.patterns = []
+        self.root = os.path.normpath(root_path)
+        gitignore_path = os.path.join(self.root, '.gitignore')
+
+        if os.path.exists(gitignore_path):
+            self._load_patterns(gitignore_path)
+
+    def _load_patterns(self, gitignore_path):
+        """Loads patterns from a .gitignore file, ignoring comments and empty lines."""
+        try:
+            with open(gitignore_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    stripped_line = line.strip()
+                    if stripped_line and not stripped_line.startswith('#'):
+                        self.patterns.append(stripped_line)
+        except Exception as e:
+            print(f"Error reading .gitignore file at {gitignore_path}: {e}")
+
+    def is_ignored(self, path):
+        """
+        Checks if a given path matches any of the stored .gitignore patterns.
+        Returns True if the path should be ignored, False otherwise.
+        """
+        if not self.patterns:
+            return False
+
+        # Use a normalized relative path with forward slashes for consistent matching
+        relative_path = os.path.relpath(os.path.normpath(path), self.root).replace('\\', '/')
+
+        for pattern in self.patterns:
+            # Handle directory patterns (e.g., 'build/', '/build/')
+            if pattern.endswith('/'):
+                dir_pattern = pattern.lstrip('/').rstrip('/')
+                if relative_path == dir_pattern or relative_path.startswith(dir_pattern + '/'):
+                    return True
+
+            # Handle file/wildcard patterns using fnmatch
+            # Check against the full relative path and the basename
+            elif fnmatch.fnmatch(relative_path, pattern) or \
+                 fnmatch.fnmatch(os.path.basename(relative_path), pattern):
+                return True
+
+        return False
+
 
 class FileProcessor:
-    def __init__(self, temp_dir, tree, tree_items, get_allowed_extensions_callback, original_path_to_item_id):
+    def __init__(self, temp_dir, tree, tree_items, get_allowed_extensions_callback, original_path_to_item_id, get_process_hidden_callback, get_exclude_patterns_callback):
         self.temp_dir = temp_dir
         self.tree = tree
         self.tree_items = tree_items
         self.get_allowed_extensions = get_allowed_extensions_callback
         # This dictionary maps an original file path to its treeview item ID
         self.original_path_to_item_id = original_path_to_item_id
+        # Callback to check if we should process hidden files
+        self.get_process_hidden = get_process_hidden_callback
+        self.get_exclude_patterns = get_exclude_patterns_callback
+
+    def _is_hidden(self, filepath):
+        """
+        Checks if a file or directory is hidden.
+        - On all systems, checks if the name starts with a dot.
+        - On Windows, also checks for the 'hidden' file attribute.
+        """
+        try:
+            # Universal check for dot-prefixed files/folders
+            if os.path.basename(filepath).startswith('.'):
+                return True
+
+            # Windows-specific check for the 'hidden' attribute
+            if os.name == 'nt':
+                attribute = os.stat(filepath).st_file_attributes
+                return attribute & stat.FILE_ATTRIBUTE_HIDDEN
+        except OSError:
+            # If stat fails (e.g., permission error), treat as hidden to be safe
+            return True
+        return False
+
+    def _is_excluded_by_ui(self, path, root_path):
+        """
+        Checks if a given path matches any of the user-defined exclusion patterns.
+        Returns True if the path should be ignored, False otherwise.
+        """
+        patterns = self.get_exclude_patterns()
+        if not patterns:
+            return False
+
+        # Use a normalized relative path with forward slashes for consistent matching
+        relative_path = os.path.relpath(os.path.normpath(path), root_path).replace('\\', '/')
+        basename = os.path.basename(path)
+
+        for pattern in patterns:
+            # Handle directory patterns (e.g., 'build/', 'temp*')
+            if pattern.endswith('/'):
+                dir_pattern = pattern.rstrip('/')
+                # Match against the start of the relative path
+                if fnmatch.fnmatch(relative_path, dir_pattern + '/*') or fnmatch.fnmatch(relative_path, dir_pattern):
+                    return True
+            # Handle file/wildcard patterns using fnmatch
+            # Check against the full relative path and just the basename
+            elif fnmatch.fnmatch(relative_path, pattern) or fnmatch.fnmatch(basename, pattern):
+                return True
+
+        return False
 
     def process_path(self, path):
         """
@@ -20,10 +125,31 @@ class FileProcessor:
         """
         try:
             normalized_path = os.path.normpath(path)
+            ignore_handler = None
+
+            # Determine the root path for exclusion checks
+            root_path_for_exclusion = os.path.dirname(normalized_path) if os.path.isfile(normalized_path) else normalized_path
+
+            # Check if the dropped item itself is excluded by UI patterns
+            if self._is_excluded_by_ui(normalized_path, root_path_for_exclusion):
+                print(f"Skipping excluded item: {normalized_path}")
+                return []
+
+            # Skip processing if the top-level dropped item is hidden and not allowed
+            if not self.get_process_hidden() and self._is_hidden(normalized_path):
+                print(f"Skipping hidden item: {normalized_path}")
+                return []
+
             processed_files = []
             if os.path.isdir(normalized_path):
+                # For directories, create a gitignore handler for the root
+                ignore_handler = GitignoreHandler(normalized_path)
+                # If the root folder itself is ignored (e.g., '.git/'), skip it
+                if ignore_handler.is_ignored(normalized_path):
+                    print(f"Skipping ignored directory: {normalized_path}")
+                    return []
                 # Start the recursive processing for a folder
-                root_item = self._recursive_process_folder(normalized_path, root_path=normalized_path, processed_files_list=processed_files)
+                root_item = self._recursive_process_folder(normalized_path, root_path=normalized_path, processed_files_list=processed_files, ignore_handler=ignore_handler)
                 if root_item:
                     self.tree.item(root_item, open=True)
             elif os.path.isfile(normalized_path):
@@ -37,12 +163,13 @@ class FileProcessor:
             messagebox.showerror("Error", f"An error occurred while processing '{os.path.basename(path)}': {e}")
             return [] # Return empty list on error
 
-    def _recursive_process_folder(self, current_path, root_path, processed_files_list):
+    def _recursive_process_folder(self, current_path, root_path, processed_files_list, ignore_handler):
         """
         Recursively processes a folder.
         - Only creates tree items for non-empty folders.
         - Prefixes filenames with their relative path.
         - Fills the `processed_files_list` with (original, converted) tuples.
+        - Skips paths based on the ignore_handler and hidden file settings.
         Returns the Treeview item ID of the created folder, or None if it was empty.
         """
         allowed_extensions = self.get_allowed_extensions()
@@ -52,9 +179,23 @@ class FileProcessor:
         # --- 1. Find valid children ---
         child_files = []
         child_subdirs = []
+        process_hidden = self.get_process_hidden()
         try:
             for entry in os.listdir(current_path):
                 full_path = os.path.join(current_path, entry)
+
+                # First, check if ignored by .gitignore
+                if ignore_handler and ignore_handler.is_ignored(full_path):
+                    continue
+
+                # Second, check if excluded by UI patterns
+                if self._is_excluded_by_ui(full_path, root_path):
+                    continue
+
+                # Third, skip hidden files/folders if the setting is off
+                if not process_hidden and self._is_hidden(full_path):
+                    continue
+
                 if os.path.isdir(full_path):
                     child_subdirs.append(full_path)
                 elif os.path.isfile(full_path) and full_path.endswith(allowed_extensions):
@@ -65,7 +206,8 @@ class FileProcessor:
         # --- 2. Recurse into subdirectories ---
         child_folder_items = []
         for subdir_path in child_subdirs:
-            item_id = self._recursive_process_folder(subdir_path, root_path, processed_files_list)
+            # Pass the handler down through the recursion
+            item_id = self._recursive_process_folder(subdir_path, root_path, processed_files_list, ignore_handler)
             if item_id:
                 child_folder_items.append(item_id)
 
@@ -74,9 +216,13 @@ class FileProcessor:
             return None # This folder is empty, do not create a tree item for it.
 
         # --- 4. This folder is NOT empty, so create its tree item ---
-        this_folder_item = self.tree.insert('', 'end', text=os.path.basename(current_path),
+        # --- MODIFIED: Use UNCHECKED_CHAR from config for initial state ---
+        folder_display_text = f"{config.UNCHECKED_CHAR} {os.path.basename(current_path)}"
+        this_folder_item = self.tree.insert('', 'end', text=folder_display_text,
                                             values=('', time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(current_path)))),
                                             tags=('folder',))
+        # --- END MODIFIED ---
+
 
         # --- 5. Process this folder's files ---
         for file_path in child_files:
@@ -136,14 +282,17 @@ class FileProcessor:
         existing_item_id = self.original_path_to_item_id.get(original_path)
 
         if existing_item_id and self.tree.exists(existing_item_id):
-            # Item exists, update it
+            # Item exists, update it. We don't change the checkbox state on update.
             self.tree.item(existing_item_id, values=(size_str, mod_time))
             self.tree_items[existing_item_id] = converted_path
         else:
-            # Item is new, insert it under the correct parent
-            item = self.tree.insert(parent, 'end', text=filename,
+            # Item is new, insert it under the correct parent with a checkbox.
+            # --- MODIFIED: Use UNCHECKED_CHAR from config for initial state ---
+            display_text = f"{config.UNCHECKED_CHAR} {filename}"
+            item = self.tree.insert(parent, 'end', text=display_text,
                                    values=(size_str, mod_time),
                                    tags=('file',))
+            # --- END MODIFIED ---
             self.tree_items[item] = converted_path
             # Add the new item to our mapping
             self.original_path_to_item_id[original_path] = item
