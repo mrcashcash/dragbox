@@ -1,3 +1,5 @@
+# file_processing.py
+
 import os
 import shutil
 import time
@@ -79,6 +81,36 @@ class FileProcessor:
             self.tokenizer = None
         # --- END NEW ---
 
+    # --- NEW: Method to check if file type is allowed ---
+    def _is_file_type_allowed(self, file_path, allowed_extensions):
+        """
+        Checks if a file's extension is in the list of allowed extensions.
+        Handles special cases for "no extension" ('.') and "all files" ('*' or '.*').
+        """
+        if not allowed_extensions:
+            return False
+
+        # Check for "all files" wildcard
+        if '*' in allowed_extensions or '.*' in allowed_extensions:
+            return True
+
+        # Get the file's extension
+        _, ext = os.path.splitext(file_path)
+
+        # If the file has no extension, check if '.' is an allowed pattern
+        if ext == '':
+            return '.' in allowed_extensions
+
+        # Standard check for files with an extension
+        return ext in allowed_extensions
+
+    # --- NEW: Public method for other modules to use ---
+    def is_file_allowed(self, file_path):
+        """Public method to check if a file is allowed based on current extension settings."""
+        allowed_extensions = self.get_allowed_extensions()
+        if allowed_extensions is None:
+            return False
+        return self._is_file_type_allowed(file_path, allowed_extensions)
 
     def _is_hidden(self, filepath):
         """
@@ -103,29 +135,41 @@ class FileProcessor:
     def _is_excluded_by_ui(self, path, root_path):
         """
         Checks if a given path matches any of the user-defined exclusion patterns.
+        This logic now correctly handles nested directories (e.g., 'cache/' or 'node_modules/').
         Returns True if the path should be ignored, False otherwise.
         """
         patterns = self.get_exclude_patterns()
         if not patterns:
             return False
 
-        # Use a normalized relative path with forward slashes for consistent matching
         relative_path = os.path.relpath(os.path.normpath(path), root_path).replace('\\', '/')
         basename = os.path.basename(path)
 
         for pattern in patterns:
-            # Handle directory patterns (e.g., 'build/', 'temp*')
+            # Handle directory patterns (e.g., 'build/', 'node_modules/')
+            # This matches a directory with this name anywhere in the tree.
             if pattern.endswith('/'):
-                dir_pattern = pattern.rstrip('/')
-                # Match against the start of the relative path
-                if fnmatch.fnmatch(relative_path, dir_pattern + '/*') or fnmatch.fnmatch(relative_path, dir_pattern):
+                dir_name_to_match = pattern.rstrip('/')
+                
+                # Split the relative path into its components (e.g., 'bootstrap/cache/file.php' -> ['bootstrap', 'cache', 'file.php'])
+                path_parts = relative_path.split('/')
+                
+                # For files, we check the directory parts. For directories, we check all parts.
+                path_segments_to_check = path_parts
+                if os.path.isfile(path):
+                    path_segments_to_check = path_parts[:-1]
+
+                # If the directory name is one of the segments, it's a match.
+                if dir_name_to_match in path_segments_to_check:
                     return True
+
             # Handle file/wildcard patterns using fnmatch
-            # Check against the full relative path and just the basename
+            # Checks the full relative path ('src/tests/test.py') and the basename ('test.py')
             elif fnmatch.fnmatch(relative_path, pattern) or fnmatch.fnmatch(basename, pattern):
                 return True
 
         return False
+
 
     def process_path(self, path):
         """
@@ -207,7 +251,8 @@ class FileProcessor:
 
                 if os.path.isdir(full_path):
                     child_subdirs.append(full_path)
-                elif os.path.isfile(full_path) and full_path.endswith(allowed_extensions):
+                # --- MODIFIED: Use the new, more accurate check method ---
+                elif os.path.isfile(full_path) and self._is_file_type_allowed(full_path, allowed_extensions):
                     child_files.append(full_path)
         except OSError:
             return None # Can't read directory, treat as empty
@@ -235,10 +280,11 @@ class FileProcessor:
 
         # --- 5. Process this folder's files ---
         for file_path in child_files:
-            # Requirement #2: Create prefixed filename
             relative_path = os.path.relpath(file_path, root_path)
+            _, original_ext = os.path.splitext(file_path)
             prefixed_name_base = os.path.splitext(relative_path.replace(os.sep, " - "))[0]
-            final_filename = f"{prefixed_name_base}.txt"
+            # Construct the new filename including the original extension
+            final_filename = f"{prefixed_name_base}{original_ext}.txt"
 
             # Process the file and add its info to the list if successful
             result = self.process_file(file_path, parent=this_folder_item, final_filename=final_filename)
@@ -263,11 +309,13 @@ class FileProcessor:
 
         converted_path = None
         token_count = 0
-        if original_path.endswith(allowed_extensions):
+        # --- MODIFIED: Use the new, more accurate check method ---
+        if self._is_file_type_allowed(original_path, allowed_extensions):
             if not final_filename:
                 # Create a default filename if one isn't provided (for single file drops)
-                base_filename, _ = os.path.splitext(os.path.basename(original_path))
-                final_filename = f"{base_filename}.txt"
+                base_filename, original_ext = os.path.splitext(os.path.basename(original_path))
+
+                final_filename = f"{base_filename}{original_ext}.txt"
             # --- MODIFIED: Get path and token count from conversion ---
             converted_path, token_count = self.convert_file_to_txt(original_path, final_filename)
             # --- END MODIFIED ---
@@ -358,4 +406,4 @@ class FileProcessor:
             return new_path
         except Exception as e:
             messagebox.showerror("Error", f"An error occurred: {e}")
-            return None
+

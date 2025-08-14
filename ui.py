@@ -3,6 +3,7 @@ from tkinter import messagebox, ttk
 from tkinterdnd2 import DND_FILES
 import config # Import the new config file
 
+
 class FileDropboxUI:
     def __init__(self, master, on_drop_callback, show_in_folder_callback, reset_all_callback, process_hidden_var, copy_selected_callback, on_selection_change_callback, save_settings_callback):
         self.master = master
@@ -106,7 +107,7 @@ class FileDropboxUI:
         self.reset_button.pack(side=tk.LEFT, padx=5)
 
         instructions = tk.Label(self.master, text="Click a checkbox to select or drop files/folders onto the list.",
-                               fg="gray", font=("Arial", 9))
+                            fg="gray", font=("Arial", 9))
         instructions.pack(pady=(0, 10))
         
         # --- Status Bar ---
@@ -223,5 +224,3 @@ class FileDropboxUI:
             grandparent_id = self.tree.parent(parent_id)
             if grandparent_id:
                 self._update_parent_state(grandparent_id)
-
-    # --- END: HIERARCHICAL CHECKBOX LOGIC ---

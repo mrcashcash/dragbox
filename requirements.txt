@@ -1,0 +1,6 @@
+# Core runtime dependencies for dragbox
+# Note: tkinter is part of the standard library on Windows and is not listed here.
+tkinterdnd2
+watchdog
+tiktoken
+pywin32

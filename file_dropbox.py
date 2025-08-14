@@ -1,3 +1,5 @@
+# file_dropbox.py
+
 from tkinter import messagebox
 import os
 import shutil
@@ -73,21 +75,28 @@ class FileDropbox:
         """Loads settings from file and applies them to the UI controls."""
         settings = load_settings()
         if not settings:
-            return  # Keep defaults if no settings were loaded
-
-        # Apply extension settings
-        if 'extensions' in settings and isinstance(settings['extensions'], str):
+            # If no settings file, ensure UI matches hardcoded defaults
             self.ui.ext_entry.delete(0, tk.END)
-            self.ui.ext_entry.insert(0, settings['extensions'])
-        
-        # Apply exclude settings
-        if 'exclude_patterns' in settings and isinstance(settings['exclude_patterns'], str):
+            self.ui.ext_entry.insert(0, config.DEFAULT_EXTENSIONS)
             self.ui.exclude_entry.delete(0, tk.END)
-            self.ui.exclude_entry.insert(0, settings['exclude_patterns'])
+            self.ui.exclude_entry.insert(0, config.DEFAULT_EXCLUDE_PATTERNS)
+            self.process_hidden_var.set(False) # Default for hidden
+            return
 
-        # Apply 'process hidden' setting
-        if 'process_hidden' in settings and isinstance(settings['process_hidden'], bool):
-            self.process_hidden_var.set(settings['process_hidden'])
+        # Apply extension settings, using default from config as a fallback
+        extensions = settings.get('extensions', config.DEFAULT_EXTENSIONS)
+        self.ui.ext_entry.delete(0, tk.END)
+        self.ui.ext_entry.insert(0, extensions)
+        
+        # Apply exclude settings, using default from config as a fallback
+        exclude_patterns = settings.get('exclude_patterns', config.DEFAULT_EXCLUDE_PATTERNS)
+        self.ui.exclude_entry.delete(0, tk.END)
+        self.ui.exclude_entry.insert(0, exclude_patterns)
+
+        # Apply 'process hidden' setting, defaulting to False
+        process_hidden = settings.get('process_hidden', False)
+        if isinstance(process_hidden, bool):
+            self.process_hidden_var.set(process_hidden)
 
     def save_current_settings(self):
         """Gathers current settings from UI and saves them to a file."""
@@ -98,13 +107,28 @@ class FileDropbox:
         }
         save_settings(settings_to_save)
 
+    # --- MODIFIED: Improved extension parsing ---
     def get_allowed_extensions(self):
         """Gets and parses the allowed extensions from the UI."""
         ext_string = self.ui.ext_entry.get()
         if not ext_string:
-            messagebox.showinfo("Information", "Please enter at least one file extension to process (e.g., .txt, .py).")
+            messagebox.showinfo("Information", "Please enter at least one file extension to process (e.g., .py, .*, .).")
             return None
-        return tuple(f".{ext.strip().lstrip('.')}" for ext in ext_string.split(',') if ext.strip())
+        
+        parsed_extensions = []
+        for ext in ext_string.split(','):
+            ext = ext.strip()
+            if not ext:
+                continue
+            # Special patterns that should not be changed
+            if ext in ['*', '.*', '.']:
+                parsed_extensions.append(ext)
+            # Normal extensions that need a dot
+            else:
+                parsed_extensions.append(f".{ext.lstrip('.')}")
+                
+        return tuple(set(parsed_extensions)) # Use set to remove duplicates
+    # --- END MODIFIED ---
 
     def get_exclude_patterns(self):
         """Gets and parses the exclusion patterns from the UI."""
@@ -135,13 +159,14 @@ class FileDropbox:
         self.update_status_bar() # Update count after adding new files
 
 
+    # --- MODIFIED: Use FileProcessor's method for checking ---
     def process_file(self, original_path):
         """
         Re-processes a single file based on a watcher event.
         It preserves the prefixed filename by looking up the existing converted path.
         """
-        allowed_extensions = self.get_allowed_extensions()
-        if not original_path.endswith(allowed_extensions):
+        # Delegate the check to the file processor, which has the correct logic
+        if not self.file_processor.is_file_allowed(original_path):
             return
 
         # This is an update, so the file should already be in original_paths.
@@ -154,13 +179,12 @@ class FileDropbox:
         final_filename = os.path.basename(existing_converted_path)
 
         # Re-convert the file, overwriting the old temp file and getting new token count.
-        # --- MODIFIED: Handle token count on re-processing ---
         converted_path, token_count = self.file_processor.convert_file_to_txt(original_path, final_filename)
 
         if converted_path:
             # Update the tree view. This will find the existing item and update it.
             self.file_processor.add_file_to_tree(converted_path, original_path, token_count)
-        # --- END MODIFIED ---
+    # --- END MODIFIED ---
 
     def copy_selected_files_to_clipboard(self):
         """Finds all 'checked' files in the tree and copies them to the system clipboard."""
@@ -276,53 +300,57 @@ class FileDropbox:
         else:
             messagebox.showinfo("Unsupported OS", f"This feature is for Windows. The file's folder is:\n{os.path.dirname(file_path)}")
 
+    # --- MODIFIED: Reset re-loads settings from file ---
     def reset_all(self):
-        result = messagebox.askyesno("Reset All", "This will clear all files and reset the application. Are you sure?")
+        """Clears all files and reloads settings from settings.json."""
+        result = messagebox.askyesno("Reset All", "This will clear all files and reload your saved settings. Are you sure?")
         if not result:
             return
 
         try:
-            if self.file_watcher.observer.is_alive():
+            # Stop the current file watcher
+            if self.file_watcher and self.file_watcher.observer.is_alive():
                 self.file_watcher.stop()
 
+            # Clear all items from the treeview
             for item in self.ui.tree.get_children():
                 self.ui.tree.delete(item)
 
+            # Clear all internal tracking dictionaries
             self.file_paths.clear()
             self.original_paths.clear()
             self.tree_items.clear()
-            self.original_path_to_item_id.clear() # Clear the new dictionary
-            self.file_watcher.watched_dirs.clear()
-            self.process_hidden_var.set(False) # Reset checkbox
+            self.original_path_to_item_id.clear()
             
-            # Reset entries to default values from config
-            self.ui.exclude_entry.delete(0, tk.END)
-            self.ui.exclude_entry.insert(0, config.DEFAULT_EXCLUDE_PATTERNS)
-            self.ui.ext_entry.delete(0, tk.END)
-            self.ui.ext_entry.insert(0, config.DEFAULT_EXTENSIONS)
-
+            # Clean and recreate the temporary directory
             if os.path.exists(self.temp_dir):
                 shutil.rmtree(self.temp_dir)
-
             self.temp_dir = tempfile.mkdtemp()
 
-            # Re-initialize components with the new temp_dir and cleared dictionaries
+            # Re-initialize core components with the new temp_dir and cleared dicts
             self.file_processor = FileProcessor(
                 self.temp_dir, self.ui.tree, self.tree_items,
                 self.get_allowed_extensions, self.original_path_to_item_id,
                 self.get_process_hidden_setting,
                 self.get_exclude_patterns
             )
+            # Re-initialize the watcher
+            self.event_handler = ChangeHandler(self.update_queue) # Re-create handler
             self.file_watcher = FileWatcher(self.event_handler, self.update_queue, self.original_paths, self.process_file)
             self.file_watcher.check_queue(self.master)
             
-            self.update_status_bar() # Reset status bar to 0
+            # --- THIS IS THE KEY CHANGE ---
+            # Load settings from the file, which will update the UI text boxes
+            self.load_and_apply_settings()
+            
+            # Update the status bar to show "0 selected"
+            self.update_status_bar()
 
-            print("Application reset successfully.")
+            print("Application reset and reloaded settings successfully.")
 
         except Exception as e:
             messagebox.showerror("Reset Error", f"An error occurred while resetting: {e}")
-
+    # --- END MODIFIED ---
 
     def on_closing(self):
         self.cleanup()

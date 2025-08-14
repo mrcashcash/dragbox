@@ -1,5 +1,5 @@
 {
-    "extensions": ".ts, .json, .txt, .py",
-    "exclude_patterns": ".git/, .vscode/, *.bak, temp*, *.spec.ts, venv/",
-    "process_hidden": true
+  "extensions": ".html, .ts, .php",
+  "exclude_patterns": ".git/, .vscode/, *.bak, temp*, *.spec.ts, venv/, cache/ ,node_modules/, public/, resources/, tests/, vendor/",
+  "process_hidden": false
 }
